@@ -27,7 +27,18 @@ import {
   Plus,
   Grid3X3,
   Grid3X3Off,
+  Settings,
 } from 'lucide-react';
+import { ChartContextMenu, type ChartContextMenuState } from './ChartContextMenu';
+import { ChartSettingsModal, type ChartSettingsTab } from './ChartSettingsModal';
+import {
+  DEFAULT_CHART_APPEARANCE,
+  loadChartAppearance,
+  saveChartAppearance,
+  resolveCanvasColors,
+  hexToRgba,
+  type ChartAppearanceSettings,
+} from './chartSettingsConfig';
 
 export interface ChartCanvasProps {
   pair: ForexPair;
@@ -93,6 +104,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   isDark = false,
 }) => {
   const chartContainerRef = useRef<HTMLDivElement>(null);
+  const chartAreaRef = useRef<HTMLDivElement>(null);
   const chartInstanceRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
@@ -104,8 +116,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const [clickedBar, setClickedBar] = useState<ClickedBarInfo | null>(null);
   const [showEMA, setShowEMA] = useState<boolean>(true);
   const [showOHLCStrip, setShowOHLCStrip] = useState<boolean>(true);
-  const showVolume = true;
   const [activeTool, setActiveTool] = useState<string>('cursor');
+
+  // Custom Canvas & Candle Appearance (persisted in localStorage)
+  const [appearance, setAppearance] = useState<ChartAppearanceSettings>(() => loadChartAppearance());
+  const appearanceRef = useRef<ChartAppearanceSettings>(appearance);
+  appearanceRef.current = appearance;
+
+  const visibleCandlesRef = useRef<Candle[]>(visibleCandles);
+  visibleCandlesRef.current = visibleCandles;
+
+  // Right-click Context Menu & Settings Modal state
+  const [contextMenu, setContextMenu] = useState<ChartContextMenuState | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [settingsTab, setSettingsTab] = useState<ChartSettingsTab>('candles');
 
   // Chart Grid & Guide Lines visibility (persisted in localStorage)
   const [showVertGrid, setShowVertGrid] = useState<boolean>(() => {
@@ -199,6 +223,91 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     localStorage.setItem('quantfx_show_bidask_lines', String(target));
   };
 
+  const handleToggleGridOnly = useCallback(() => {
+    const target = !(showVertGridRef.current || showHorzGridRef.current);
+    setShowVertGrid(target);
+    setShowHorzGrid(target);
+    localStorage.setItem('quantfx_show_vert_grid', String(target));
+    localStorage.setItem('quantfx_show_horz_grid', String(target));
+  }, []);
+
+  const handleUpdateAppearance = useCallback((patch: Partial<ChartAppearanceSettings>) => {
+    setAppearance((prev) => {
+      const next = { ...prev, ...patch };
+      saveChartAppearance(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetAppearanceDefaults = useCallback(() => {
+    setAppearance(DEFAULT_CHART_APPEARANCE);
+    saveChartAppearance(DEFAULT_CHART_APPEARANCE);
+    setShowEMA(true);
+    setShowOHLCStrip(true);
+    setShowVertGrid(true);
+    setShowHorzGrid(true);
+    setShowCrosshairLines(true);
+    setShowIndicatorPriceLines(true);
+    setShowBidAskLines(true);
+    localStorage.setItem('quantfx_show_vert_grid', 'true');
+    localStorage.setItem('quantfx_show_horz_grid', 'true');
+    localStorage.setItem('quantfx_show_crosshair_lines', 'true');
+    localStorage.setItem('quantfx_show_indicator_lines', 'true');
+    localStorage.setItem('quantfx_show_bidask_lines', 'true');
+  }, []);
+
+  const handleRemoveAllOverlays = useCallback(() => {
+    setShowEMA(false);
+    handleUpdateAppearance({ showVolume: false, showWatermark: false });
+    handleToggleAllGrid(false);
+  }, [handleUpdateAppearance]);
+
+  const handleOpenSettings = useCallback((tab: ChartSettingsTab = 'candles') => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  }, []);
+
+  const handleChartContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setClickedBar(null);
+    setIsGridMenuOpen(false);
+
+    const areaRect = chartAreaRef.current?.getBoundingClientRect();
+    const canvasRect = chartContainerRef.current?.getBoundingClientRect();
+
+    const menuX = areaRect ? e.clientX - areaRect.left : 16;
+    const menuY = areaRect ? e.clientY - areaRect.top : 16;
+
+    let price: number | null = null;
+    let matchedCandle: Candle | null = null;
+
+    if (canvasRect && candleSeriesRef.current) {
+      const relY = e.clientY - canvasRect.top;
+      const rawPrice = candleSeriesRef.current.coordinateToPrice(relY);
+      if (rawPrice !== null && !Number.isNaN(rawPrice)) {
+        price = rawPrice;
+      }
+    }
+
+    if (canvasRect && chartInstanceRef.current) {
+      const relX = e.clientX - canvasRect.left;
+      const rawTime = chartInstanceRef.current.timeScale().coordinateToTime(relX);
+      if (typeof rawTime === 'number') {
+        matchedCandle = visibleCandlesRef.current.find((c) => c.time === rawTime) ?? null;
+      }
+    }
+
+    setContextMenu({
+      x: menuX,
+      y: menuY,
+      containerWidth: areaRect?.width || 800,
+      containerHeight: areaRect?.height || 600,
+      price,
+      candle: matchedCandle,
+    });
+  }, []);
+
   // Close grid options menu on click outside or Escape
   useEffect(() => {
     if (!isGridMenuOpen) return;
@@ -287,27 +396,30 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       chartInstanceRef.current = null;
     }
 
+    const currentApp = appearanceRef.current;
+    const canvasColors = resolveCanvasColors(currentApp, isDark);
+
     const chart = createChart(chartContainerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: isDark ? '#000000' : '#FFFFFF' },
-        textColor: isDark ? '#A1A1AA' : '#897E9C',
+        background: { type: ColorType.Solid, color: canvasColors.background },
+        textColor: canvasColors.textColor,
         fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
         fontSize: 11,
       },
       grid: {
         vertLines: {
-          color: isDark ? '#141418' : '#F4EFFB',
+          color: canvasColors.gridColor,
           visible: showVertGridRef.current,
         },
         horzLines: {
-          color: isDark ? '#141418' : '#F4EFFB',
+          color: canvasColors.gridColor,
           visible: showHorzGridRef.current,
         },
       },
       crosshair: {
         mode: 1,
         vertLine: {
-          color: isDark ? '#3F3F46' : '#BCAED9',
+          color: canvasColors.crosshairColor,
           width: 1,
           style: 3,
           visible: showCrosshairLinesRef.current,
@@ -315,7 +427,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           labelBackgroundColor: isDark ? '#1F1F24' : '#1A1325',
         },
         horzLine: {
-          color: isDark ? '#3F3F46' : '#BCAED9',
+          color: canvasColors.crosshairColor,
           width: 1,
           style: 3,
           visible: showCrosshairLinesRef.current,
@@ -324,7 +436,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         },
       },
       rightPriceScale: {
-        borderColor: isDark ? '#1F1F24' : '#E8DEF4',
+        borderColor: canvasColors.borderColor,
         scaleMargins: {
           top: 0.1,
           bottom: 0.2,
@@ -332,7 +444,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         autoScale: true,
       },
       timeScale: {
-        borderColor: isDark ? '#1F1F24' : '#E8DEF4',
+        borderColor: canvasColors.borderColor,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 12,
@@ -343,13 +455,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     });
 
     const candlestickSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#10B981',
-      downColor: '#F43F5E',
-      borderVisible: true,
-      borderUpColor: '#10B981',
-      borderDownColor: '#F43F5E',
-      wickUpColor: '#10B981',
-      wickDownColor: '#F43F5E',
+      upColor: currentApp.upColor,
+      downColor: currentApp.downColor,
+      borderVisible: currentApp.borderVisible,
+      borderUpColor: currentApp.borderUpColor,
+      borderDownColor: currentApp.borderDownColor,
+      wickVisible: currentApp.wickVisible,
+      wickUpColor: currentApp.wickUpColor,
+      wickDownColor: currentApp.wickDownColor,
       priceFormat: {
         type: 'price',
         precision: pair.decimals,
@@ -361,6 +474,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
       priceScaleId: '',
+      visible: currentApp.showVolume,
     });
     volumeSeries.priceScale().applyOptions({
       scaleMargins: {
@@ -370,7 +484,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     });
 
     const ema20Series = chart.addSeries(LineSeries, {
-      color: '#9333EA',
+      color: currentApp.ema20Color,
       lineWidth: 1,
       priceScaleId: 'right',
       priceLineVisible: showIndicatorPriceLinesRef.current,
@@ -378,7 +492,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     });
 
     const ema50Series = chart.addSeries(LineSeries, {
-      color: '#6366F1',
+      color: currentApp.ema50Color,
       lineWidth: 1,
       priceScaleId: 'right',
       priceLineVisible: showIndicatorPriceLinesRef.current,
@@ -489,93 +603,106 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     };
   }, [pair.id, pair.decimals, pair.pipSize, pair.pipetteMultiplier, timeframe]);
 
-  // Apply dark / light theme dynamically to existing chart without reload
+  // Apply dynamic theme, canvas colors, candle colors, and visibility options without resetting chart zoom or scroll
   useEffect(() => {
     if (!chartInstanceRef.current) return;
+    const canvasColors = resolveCanvasColors(appearance, isDark);
+
     chartInstanceRef.current.applyOptions({
       layout: {
-        background: { type: ColorType.Solid, color: isDark ? '#000000' : '#FFFFFF' },
-        textColor: isDark ? '#A1A1AA' : '#897E9C',
+        background: { type: ColorType.Solid, color: canvasColors.background },
+        textColor: canvasColors.textColor,
       },
       grid: {
         vertLines: {
-          color: isDark ? '#141418' : '#F4EFFB',
-          visible: showVertGridRef.current,
+          color: canvasColors.gridColor,
+          visible: showVertGrid,
         },
         horzLines: {
-          color: isDark ? '#141418' : '#F4EFFB',
-          visible: showHorzGridRef.current,
+          color: canvasColors.gridColor,
+          visible: showHorzGrid,
         },
       },
       crosshair: {
         vertLine: {
-          color: isDark ? '#3F3F46' : '#BCAED9',
+          color: canvasColors.crosshairColor,
           visible: showCrosshairLines,
           labelVisible: showCrosshairLines,
           labelBackgroundColor: isDark ? '#1F1F24' : '#1A1325',
         },
         horzLine: {
-          color: isDark ? '#3F3F46' : '#BCAED9',
+          color: canvasColors.crosshairColor,
           visible: showCrosshairLines,
           labelVisible: showCrosshairLines,
           labelBackgroundColor: isDark ? '#1F1F24' : '#1A1325',
         },
       },
       rightPriceScale: {
-        borderColor: isDark ? '#1F1F24' : '#E8DEF4',
+        borderColor: canvasColors.borderColor,
       },
       timeScale: {
-        borderColor: isDark ? '#1F1F24' : '#E8DEF4',
-      },
-    });
-  }, [isDark]);
-
-  // Apply dynamic grid and guide line updates smoothly without resetting chart zoom or scroll
-  useEffect(() => {
-    if (!chartInstanceRef.current) return;
-    chartInstanceRef.current.applyOptions({
-      grid: {
-        vertLines: {
-          color: isDark ? '#141418' : '#F4EFFB',
-          visible: showVertGrid,
-        },
-        horzLines: {
-          color: isDark ? '#141418' : '#F4EFFB',
-          visible: showHorzGrid,
-        },
-      },
-      crosshair: {
-        vertLine: {
-          color: isDark ? '#3F3F46' : '#BCAED9',
-          visible: showCrosshairLines,
-          labelVisible: showCrosshairLines,
-        },
-        horzLine: {
-          color: isDark ? '#3F3F46' : '#BCAED9',
-          visible: showCrosshairLines,
-          labelVisible: showCrosshairLines,
-        },
+        borderColor: canvasColors.borderColor,
       },
     });
 
-    if (ema20SeriesRef.current) {
-      ema20SeriesRef.current.applyOptions({
-        priceLineVisible: showIndicatorPriceLines,
-        crosshairMarkerVisible: showCrosshairLines,
-      });
-    }
-    if (ema50SeriesRef.current) {
-      ema50SeriesRef.current.applyOptions({
-        priceLineVisible: showIndicatorPriceLines,
-        crosshairMarkerVisible: showCrosshairLines,
-      });
-    }
     if (candleSeriesRef.current) {
       candleSeriesRef.current.applyOptions({
+        upColor: appearance.upColor,
+        downColor: appearance.downColor,
+        borderVisible: appearance.borderVisible,
+        borderUpColor: appearance.borderUpColor,
+        borderDownColor: appearance.borderDownColor,
+        wickVisible: appearance.wickVisible,
+        wickUpColor: appearance.wickUpColor,
+        wickDownColor: appearance.wickDownColor,
         priceLineVisible: showBidAskLines,
       });
     }
-  }, [showVertGrid, showHorzGrid, showCrosshairLines, showIndicatorPriceLines, showBidAskLines, isDark]);
+
+    if (ema20SeriesRef.current) {
+      ema20SeriesRef.current.applyOptions({
+        color: appearance.ema20Color,
+        visible: showEMA,
+        priceLineVisible: showIndicatorPriceLines,
+        crosshairMarkerVisible: showCrosshairLines,
+      });
+    }
+
+    if (ema50SeriesRef.current) {
+      ema50SeriesRef.current.applyOptions({
+        color: appearance.ema50Color,
+        visible: showEMA,
+        priceLineVisible: showIndicatorPriceLines,
+        crosshairMarkerVisible: showCrosshairLines,
+      });
+    }
+
+    if (volumeSeriesRef.current) {
+      volumeSeriesRef.current.applyOptions({
+        visible: appearance.showVolume,
+      });
+      if (appearance.showVolume && visibleCandlesRef.current.length > 0) {
+        const volUp = hexToRgba(appearance.upColor, 0.25);
+        const volDown = hexToRgba(appearance.downColor, 0.25);
+        volumeSeriesRef.current.setData(
+          visibleCandlesRef.current.map((c) => ({
+            time: c.time as any,
+            value: c.volume,
+            color: c.close >= c.open ? volUp : volDown,
+          }))
+        );
+      }
+    }
+  }, [
+    appearance,
+    showVertGrid,
+    showHorzGrid,
+    showCrosshairLines,
+    showIndicatorPriceLines,
+    showBidAskLines,
+    showEMA,
+    isDark,
+  ]);
 
   // Update News Markers on Chart
   useEffect(() => {
@@ -613,6 +740,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     const prevCount = prevCandlesCountRef.current;
     const isPairOrTfChange =
       prevPairIdRef.current !== pair.id || prevTimeframeRef.current !== timeframe;
+    const volUp = hexToRgba(appearanceRef.current.upColor, 0.25);
+    const volDown = hexToRgba(appearanceRef.current.downColor, 0.25);
 
     // Condition 1: Initial load, pair/timeframe switch, or backward step/reset
     if (isPairOrTfChange || currentCount < prevCount || prevCount === 0) {
@@ -626,26 +755,17 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       candleSeriesRef.current.setData(candleFormatted);
 
       if (volumeSeriesRef.current) {
-        if (showVolume) {
-          const volumeFormatted = visibleCandles.map((c) => ({
-            time: c.time as any,
-            value: c.volume,
-            color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(244, 63, 94, 0.25)',
-          }));
-          volumeSeriesRef.current.setData(volumeFormatted);
-        } else {
-          volumeSeriesRef.current.setData([]);
-        }
+        const volumeFormatted = visibleCandles.map((c) => ({
+          time: c.time as any,
+          value: c.volume,
+          color: c.close >= c.open ? volUp : volDown,
+        }));
+        volumeSeriesRef.current.setData(volumeFormatted);
       }
 
       if (ema20SeriesRef.current && ema50SeriesRef.current) {
-        if (showEMA) {
-          ema20SeriesRef.current.setData(calculateEMA(visibleCandles, 20));
-          ema50SeriesRef.current.setData(calculateEMA(visibleCandles, 50));
-        } else {
-          ema20SeriesRef.current.setData([]);
-          ema50SeriesRef.current.setData([]);
-        }
+        ema20SeriesRef.current.setData(calculateEMA(visibleCandles, 20));
+        ema50SeriesRef.current.setData(calculateEMA(visibleCandles, 50));
       }
 
       // ONLY on initial load or pair switch do we scroll/fit to real time
@@ -672,20 +792,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         close: lastCandle.close,
       });
 
-      if (volumeSeriesRef.current && showVolume) {
+      if (volumeSeriesRef.current) {
         volumeSeriesRef.current.update({
           time: lastCandle.time as any,
           value: lastCandle.volume,
-          color: lastCandle.close >= lastCandle.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(244, 63, 94, 0.25)',
+          color: lastCandle.close >= lastCandle.open ? volUp : volDown,
         });
       }
 
-      if (ema20SeriesRef.current && showEMA) {
+      if (ema20SeriesRef.current) {
         const ema20 = calculateEMA(visibleCandles, 20);
         if (ema20.length > 0) ema20SeriesRef.current.update(ema20[ema20.length - 1]);
       }
 
-      if (ema50SeriesRef.current && showEMA) {
+      if (ema50SeriesRef.current) {
         const ema50 = calculateEMA(visibleCandles, 50);
         if (ema50.length > 0) ema50SeriesRef.current.update(ema50[ema50.length - 1]);
       }
@@ -708,16 +828,16 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       }));
       candleSeriesRef.current.setData(candleFormatted);
 
-      if (volumeSeriesRef.current && showVolume) {
+      if (volumeSeriesRef.current) {
         const volumeFormatted = visibleCandles.map((c) => ({
           time: c.time as any,
           value: c.volume,
-          color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(244, 63, 94, 0.25)',
+          color: c.close >= c.open ? volUp : volDown,
         }));
         volumeSeriesRef.current.setData(volumeFormatted);
       }
 
-      if (ema20SeriesRef.current && ema50SeriesRef.current && showEMA) {
+      if (ema20SeriesRef.current && ema50SeriesRef.current) {
         ema20SeriesRef.current.setData(calculateEMA(visibleCandles, 20));
         ema50SeriesRef.current.setData(calculateEMA(visibleCandles, 50));
       }
@@ -725,7 +845,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       prevCandlesCountRef.current = currentCount;
       setCoordTick((t) => t + 1);
     }
-  }, [visibleCandles, showEMA, showVolume, pair.id, timeframe]);
+  }, [visibleCandles, pair.id, timeframe]);
 
   // Update Price Lines on the Lightweight Charts canvas (Bid / Ask lines; entry and SL/TP are managed by interactive overlay)
   useEffect(() => {
@@ -1329,10 +1449,40 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         >
           <Maximize2 className="w-3.5 h-3.5" />
         </button>
+
+        <button
+          onClick={() => handleOpenSettings('candles')}
+          title="Canvas & Candle Color Settings (or Right-Click Chart)"
+          className="w-6.5 h-6.5 rounded-[3px] flex items-center justify-center text-[#897E9C] dark:text-[#71717A] hover:text-[#7C3AED] dark:hover:text-[#A78BFA] hover:bg-[#FAF7FD] dark:hover:bg-[#141418] transition-colors cursor-pointer"
+        >
+          <Settings className="w-3.5 h-3.5" />
+        </button>
       </div>
 
       {/* Main Chart Area */}
-      <div className="flex-1 relative flex flex-col h-full overflow-hidden bg-white dark:bg-[#000000]">
+      <div
+        ref={chartAreaRef}
+        onContextMenu={handleChartContextMenu}
+        className="flex-1 relative flex flex-col h-full overflow-hidden bg-white dark:bg-[#000000]"
+      >
+        {/* Subtle TradingView-style Symbol & Timeframe Watermark */}
+        {appearance.showWatermark && (
+          <div className="pointer-events-none absolute inset-0 z-[1] flex flex-col items-center justify-center select-none opacity-[0.06] dark:opacity-[0.06]">
+            <span
+              className="text-3xl sm:text-5xl font-bold tracking-tight"
+              style={{ color: resolveCanvasColors(appearance, isDark).textColor }}
+            >
+              {pair.symbol}
+            </span>
+            <span
+              className="text-sm sm:text-lg font-semibold tracking-widest uppercase mt-1"
+              style={{ color: resolveCanvasColors(appearance, isDark).textColor }}
+            >
+              {timeframe}
+            </span>
+          </div>
+        )}
+
         {/* Top Controls Strip */}
         {showOHLCStrip ? (
           <div className="absolute top-1.5 left-1.5 sm:left-2 z-10 flex items-center space-x-1.5 max-w-[calc(100%-80px)] sm:max-w-none">
@@ -1344,21 +1494,27 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                   <span className="text-[#897E9C] dark:text-[#71717A]">O</span>
                   <span>{ForexMath.formatPrice(activeCandle.open, pair.decimals)}</span>
                   <span className="text-[#897E9C] dark:text-[#71717A]">H</span>
-                  <span className="text-[#10B981]">{ForexMath.formatPrice(activeCandle.high, pair.decimals)}</span>
+                  <span style={{ color: appearance.upColor }}>
+                    {ForexMath.formatPrice(activeCandle.high, pair.decimals)}
+                  </span>
                   <span className="text-[#897E9C] dark:text-[#71717A]">L</span>
-                  <span className="text-[#F43F5E]">{ForexMath.formatPrice(activeCandle.low, pair.decimals)}</span>
+                  <span style={{ color: appearance.downColor }}>
+                    {ForexMath.formatPrice(activeCandle.low, pair.decimals)}
+                  </span>
                   <span className="text-[#897E9C] dark:text-[#71717A]">C</span>
                   <span
-                    className={`font-semibold ${
-                      activeCandle.close >= activeCandle.open ? 'text-[#10B981]' : 'text-[#F43F5E]'
-                    }`}
+                    className="font-semibold"
+                    style={{
+                      color: activeCandle.close >= activeCandle.open ? appearance.upColor : appearance.downColor,
+                    }}
                   >
                     {ForexMath.formatPrice(activeCandle.close, pair.decimals)}
                   </span>
                   <span
-                    className={`text-[9px] font-semibold ${
-                      priceChange >= 0 ? 'text-[#10B981]' : 'text-[#F43F5E]'
-                    }`}
+                    className="text-[9px] font-semibold"
+                    style={{
+                      color: priceChange >= 0 ? appearance.upColor : appearance.downColor,
+                    }}
                   >
                     {priceChange >= 0 ? '+' : ''}
                     {priceChangePips}p ({priceChangePercent}%)
@@ -1843,7 +1999,63 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             </div>
           )}
         </div>
+
+        {/* Right-Click Context Menu on Chart Panel */}
+        <ChartContextMenu
+          menuState={contextMenu}
+          pair={pair}
+          timeframe={timeframe}
+          isDark={isDark}
+          settings={appearance}
+          showGrid={showVertGrid || showHorzGrid}
+          showCrosshairLines={showCrosshairLines}
+          showBidAskLines={showBidAskLines}
+          showEMA={showEMA}
+          showOHLCStrip={showOHLCStrip}
+          onClose={() => setContextMenu(null)}
+          onOpenSettings={handleOpenSettings}
+          onUpdateSettings={handleUpdateAppearance}
+          onResetDefaults={handleResetAppearanceDefaults}
+          onResetZoom={() => chartInstanceRef.current?.timeScale().fitContent()}
+          onToggleGrid={handleToggleGridOnly}
+          onToggleCrosshairLines={handleToggleCrosshairLines}
+          onToggleBidAskLines={handleToggleBidAskLines}
+          onToggleEMA={() => setShowEMA((prev) => !prev)}
+          onToggleOHLCStrip={() => setShowOHLCStrip((prev) => !prev)}
+          onRemoveAllOverlays={handleRemoveAllOverlays}
+        />
       </div>
+
+      {/* TradingView-style Chart Settings Modal */}
+      {isSettingsOpen && (
+        <ChartSettingsModal
+          key={settingsTab}
+          isOpen={isSettingsOpen}
+          initialTab={settingsTab}
+          onClose={() => setIsSettingsOpen(false)}
+          pair={pair}
+          timeframe={timeframe}
+          isDark={isDark}
+          settings={appearance}
+          onUpdateSettings={handleUpdateAppearance}
+          onResetDefaults={handleResetAppearanceDefaults}
+          showVertGrid={showVertGrid}
+          showHorzGrid={showHorzGrid}
+          showCrosshairLines={showCrosshairLines}
+          showIndicatorPriceLines={showIndicatorPriceLines}
+          showBidAskLines={showBidAskLines}
+          showEMA={showEMA}
+          showOHLCStrip={showOHLCStrip}
+          onToggleVertGrid={handleToggleVertGrid}
+          onToggleHorzGrid={handleToggleHorzGrid}
+          onToggleCrosshairLines={handleToggleCrosshairLines}
+          onToggleIndicatorPriceLines={handleToggleIndicatorPriceLines}
+          onToggleBidAskLines={handleToggleBidAskLines}
+          onToggleEMA={() => setShowEMA((prev) => !prev)}
+          onToggleOHLCStrip={() => setShowOHLCStrip((prev) => !prev)}
+          onRemoveAllOverlays={handleRemoveAllOverlays}
+        />
+      )}
     </div>
   );
 };
