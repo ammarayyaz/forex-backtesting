@@ -102,9 +102,22 @@ export class HistoricalDataEngine {
     let currentPrice = anchorPrice;
     const spreadHalf = (pair.typicalSpreadPips * pair.pipSize) / 2;
 
-    const nowSec = Math.floor(Date.now() / 1000);
+    // Deterministic hash seed from pair.id so generated candles remain identical across refreshes
+    let seed = 2166136261;
+    for (let i = 0; i < pair.id.length; i++) {
+      seed ^= pair.id.charCodeAt(i);
+      seed = Math.imul(seed, 16777619);
+    }
+    const nextRand = () => {
+      seed += 0x6d2b79f5;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
     const barInterval = 900; // 15-minute bars
-    const startSec = nowSec - (totalBars * barInterval);
+    const startSec = 1791154800; // Fixed historical start matching realHistoricalData.json
 
     let momentum = 0;
     const meanReversionStrength = 0.04;
@@ -125,9 +138,9 @@ export class HistoricalDataEngine {
       // Ornstein-Uhlenbeck mean-reversion pull towards anchor
       const meanRevert = (anchorPrice - currentPrice) * meanReversionStrength;
       
-      // Random shock with fat tails (Student-t approx via multiple uniforms)
-      const u1 = Math.random() - 0.5;
-      const u2 = Math.random() - 0.5;
+      // Deterministic shock with fat tails (Student-t approx via multiple uniforms)
+      const u1 = nextRand() - 0.5;
+      const u2 = nextRand() - 0.5;
       const shock = (u1 + u2 * 0.5) * baseVolatility * sessionMult;
 
       // Autoregressive momentum with decay
@@ -139,12 +152,12 @@ export class HistoricalDataEngine {
 
       // Realistic intra-bar wicks
       const candleRange = Math.abs(close - open);
-      const upperWick = Math.random() * (candleRange * 0.6 + baseVolatility * 0.3 * sessionMult);
-      const lowerWick = Math.random() * (candleRange * 0.6 + baseVolatility * 0.3 * sessionMult);
+      const upperWick = nextRand() * (candleRange * 0.6 + baseVolatility * 0.3 * sessionMult);
+      const lowerWick = nextRand() * (candleRange * 0.6 + baseVolatility * 0.3 * sessionMult);
+      const volume = Math.floor(200 * sessionMult + nextRand() * 500);
 
       const high = Math.max(open, close) + upperWick;
       const low = Math.min(open, close) - lowerWick;
-      const volume = Math.floor(200 * sessionMult + Math.random() * 500);
 
       candles.push({
         time,

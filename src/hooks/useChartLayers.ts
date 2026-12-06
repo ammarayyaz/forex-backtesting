@@ -54,8 +54,10 @@ function writeBoolPref(key: string, val: boolean): void {
 
 export function useChartLayers(): ChartLayersController {
   const [appearance, setAppearance] = useState<ChartAppearanceSettings>(() => loadChartAppearance());
-  const [showEMA, setShowEMA] = useState<boolean>(true);
-  const [showOHLCStrip, setShowOHLCStrip] = useState<boolean>(true);
+  const [showEMA, setShowEMA] = useState<boolean>(() => readBoolPref('quantfx_show_ema', true));
+  const [showOHLCStrip, setShowOHLCStrip] = useState<boolean>(() =>
+    readBoolPref('quantfx_show_ohlc_strip', true)
+  );
 
   const [showVertGrid, setShowVertGrid] = useState<boolean>(() =>
     readBoolPref('quantfx_show_vert_grid', true)
@@ -84,8 +86,21 @@ export function useChartLayers(): ChartLayersController {
     });
   }, []);
 
-  const toggleEMA = useCallback(() => setShowEMA((prev) => !prev), []);
-  const toggleOHLCStrip = useCallback(() => setShowOHLCStrip((prev) => !prev), []);
+  const toggleEMA = useCallback(() => {
+    setShowEMA((prev) => {
+      const next = !prev;
+      writeBoolPref('quantfx_show_ema', next);
+      return next;
+    });
+  }, []);
+
+  const toggleOHLCStrip = useCallback(() => {
+    setShowOHLCStrip((prev) => {
+      const next = !prev;
+      writeBoolPref('quantfx_show_ohlc_strip', next);
+      return next;
+    });
+  }, []);
 
   const toggleVertGrid = useCallback(() => {
     setShowVertGrid((prev) => {
@@ -161,6 +176,7 @@ export function useChartLayers(): ChartLayersController {
 
   const removeAllOverlays = useCallback(() => {
     setShowEMA(false);
+    writeBoolPref('quantfx_show_ema', false);
     updateAppearance({ showVolume: false, showWatermark: false });
     toggleAllGrid(false);
   }, [updateAppearance, toggleAllGrid]);
@@ -169,7 +185,9 @@ export function useChartLayers(): ChartLayersController {
     setAppearance(DEFAULT_CHART_APPEARANCE);
     saveChartAppearance(DEFAULT_CHART_APPEARANCE);
     setShowEMA(true);
+    writeBoolPref('quantfx_show_ema', true);
     setShowOHLCStrip(true);
+    writeBoolPref('quantfx_show_ohlc_strip', true);
     toggleAllGrid(true);
   }, [toggleAllGrid]);
 

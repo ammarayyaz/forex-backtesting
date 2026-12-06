@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Layers } from 'lucide-react';
 import { FOREX_PAIRS } from './data/forexPairs';
 import type { ForexPair, Timeframe, Candle, Position, ClosedTrade, AccountState, PerformanceMetrics, OrderType, OrderSetupPreview } from './types/forex';
@@ -24,6 +24,11 @@ export function App() {
     return PracticeSessionStorage.loadSession();
   }, []);
 
+  const [sessionMeta, setSessionMeta] = useState<{ sessionId: string; startedAt: number }>(() => ({
+    sessionId: initialSavedSession?.sessionId || `session_${Date.now()}`,
+    startedAt: initialSavedSession?.startedAt || Date.now(),
+  }));
+
   const [currentPair, setCurrentPair] = useState<ForexPair>(() => {
     if (initialSavedSession?.pairId) {
       const match = FOREX_PAIRS.find((p) => p.id === initialSavedSession.pairId);
@@ -36,11 +41,50 @@ export function App() {
     return initialSavedSession?.timeframe || 'M15';
   });
 
-  const [baseM1Data, setBaseM1Data] = useState<Candle[]>([]);
-  const [resampledData, setResampledData] = useState<Candle[]>([]);
-  const [replayIndex, setReplayIndex] = useState<number>(() => {
-    return initialSavedSession?.replayIndex || 150;
+  const [customPairData, setCustomPairData] = useState<Record<string, Candle[]>>(() => {
+    try {
+      const raw = localStorage.getItem('quantfx_custom_csv_map_v1');
+      if (raw) {
+        return JSON.parse(raw) as Record<string, Candle[]>;
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    return {};
   });
+
+  const baseM1Data = useMemo<Candle[]>(() => {
+    return customPairData[currentPair.id] ?? HistoricalDataEngine.getPairHistory(currentPair);
+  }, [currentPair, customPairData]);
+
+  const resampledData = useMemo<Candle[]>(() => {
+    return HistoricalDataEngine.resample(baseM1Data, timeframe);
+  }, [baseM1Data, timeframe]);
+
+  const [replayIndex, setReplayIndex] = useState<number>(() => {
+    const initialPair = initialSavedSession?.pairId
+      ? FOREX_PAIRS.find((p) => p.id === initialSavedSession.pairId) || FOREX_PAIRS[0]
+      : FOREX_PAIRS[0];
+    const initialTf = initialSavedSession?.timeframe || 'M15';
+    let initialBase: Candle[] | undefined;
+    try {
+      const rawCsv = localStorage.getItem('quantfx_custom_csv_map_v1');
+      if (rawCsv) {
+        const parsedCsv = JSON.parse(rawCsv) as Record<string, Candle[]>;
+        initialBase = parsedCsv[initialPair.id];
+      }
+    } catch {
+      // ignore
+    }
+    const base = initialBase ?? HistoricalDataEngine.getPairHistory(initialPair);
+    const resampled = HistoricalDataEngine.resample(base, initialTf);
+    const maxLen = Math.max(1, resampled.length);
+    if (initialSavedSession?.replayIndex && initialSavedSession.replayIndex > 0) {
+      return Math.min(initialSavedSession.replayIndex, maxLen);
+    }
+    return Math.min(150, maxLen);
+  });
+
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [speedMs, setSpeedMs] = useState<number>(() => {
     return initialSavedSession?.speedMs || 250;
@@ -68,16 +112,9 @@ export function App() {
     return initialSavedSession?.closedTrades || [];
   });
 
-  // Welcome Back / Practice Progress Modal state
-  const [isProgressModalOpen, setIsProgressModalOpen] = useState<boolean>(() => {
-    return Boolean(initialSavedSession && PracticeSessionStorage.hasMeaningfulProgress(initialSavedSession));
-  });
-  const [isInitialWelcome, setIsInitialWelcome] = useState<boolean>(() => {
-    return Boolean(initialSavedSession && PracticeSessionStorage.hasMeaningfulProgress(initialSavedSession));
-  });
-
-  // Track whether we are in initial restore phase to avoid resetting replayIndex on first mount
-  const isInitialRestoreRef = useRef<boolean>(Boolean(initialSavedSession));
+  // Practice Progress Modal state (opened on demand; never blocks session on refresh)
+  const [isProgressModalOpen, setIsProgressModalOpen] = useState<boolean>(false);
+  const [isInitialWelcome, setIsInitialWelcome] = useState<boolean>(false);
 
   // Persist panel open/closed states across browser refresh
   const [isBottomDeckOpen, setIsBottomDeckOpen] = useState<boolean>(() => {
@@ -117,6 +154,9 @@ export function App() {
 
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(() => {
     try {
+      if (initialSavedSession && PracticeSessionStorage.hasMeaningfulProgress(initialSavedSession)) {
+        return false;
+      }
       const hideOnStart = localStorage.getItem('quantfx_hide_guide_on_start') === 'true';
       if (hideOnStart) return false;
       const viewed = localStorage.getItem('quantfx_guide_viewed') === 'true';
@@ -252,40 +292,51 @@ export function App() {
     );
   }, []);
 
-  // Load authentic real historical market data whenever pair changes
-  useEffect(() => {
-    const rawHistory = HistoricalDataEngine.getPairHistory(currentPair);
-    setBaseM1Data(rawHistory);
-    const aggregated = HistoricalDataEngine.resample(rawHistory, timeframe);
-    setResampledData(aggregated);
-
-    if (isInitialRestoreRef.current && initialSavedSession) {
-      // Preserve saved replayIndex on initial mount
-      setReplayIndex(Math.min(initialSavedSession.replayIndex, aggregated.length));
-      isInitialRestoreRef.current = false;
-    } else {
-      // Start replay with initial 150 bars of market context
-      setReplayIndex(Math.min(150, aggregated.length));
-    }
-    setIsPlaying(false);
-  }, [currentPair]);
-
-  // Resample from existing base data whenever timeframe changes
-  useEffect(() => {
-    if (baseM1Data.length > 0) {
-      const aggregated = HistoricalDataEngine.resample(baseM1Data, timeframe);
-      setResampledData(aggregated);
-      if (!isInitialRestoreRef.current) {
-        setReplayIndex(Math.min(150, aggregated.length));
-      }
-    }
-  }, [timeframe, baseM1Data]);
-
   const visibleCandles = useMemo(() => {
     return resampledData.slice(0, replayIndex);
   }, [resampledData, replayIndex]);
 
   const currentCandle = visibleCandles.length > 0 ? visibleCandles[visibleCandles.length - 1] : null;
+
+  const handleSelectPair = useCallback(
+    (nextPair: ForexPair) => {
+      if (nextPair.id === currentPair.id) return;
+      const nextBase = customPairData[nextPair.id] ?? HistoricalDataEngine.getPairHistory(nextPair);
+      const nextResampled = HistoricalDataEngine.resample(nextBase, timeframe);
+      setCurrentPair(nextPair);
+      setReplayIndex(Math.min(150, Math.max(1, nextResampled.length)));
+      setIsPlaying(false);
+    },
+    [currentPair.id, customPairData, timeframe]
+  );
+
+  const handleSelectTimeframe = useCallback(
+    (nextTf: Timeframe) => {
+      if (nextTf === timeframe) return;
+      const nextResampled = HistoricalDataEngine.resample(baseM1Data, nextTf);
+      const targetTime = currentCandle?.time;
+
+      let nextIndex = Math.min(150, Math.max(1, nextResampled.length));
+      if (targetTime !== undefined && nextResampled.length > 0) {
+        let matchedIdx = -1;
+        for (let i = 0; i < nextResampled.length; i++) {
+          if (nextResampled[i].time <= targetTime) {
+            matchedIdx = i;
+          } else {
+            break;
+          }
+        }
+        if (matchedIdx >= 0) {
+          nextIndex = matchedIdx + 1;
+        }
+      }
+
+      setTimeframe(nextTf);
+      setReplayIndex(nextIndex);
+      setIsPlaying(false);
+    },
+    [timeframe, baseM1Data, currentCandle?.time]
+  );
 
   const currentBid = currentCandle?.bidClose || currentCandle?.close || 1.085;
   const currentAsk = currentCandle?.askClose || (currentBid + currentPair.typicalSpreadPips * currentPair.pipSize);
@@ -302,9 +353,9 @@ export function App() {
     if (resampledData.length === 0) return;
 
     PracticeSessionStorage.saveSession({
-      sessionId: initialSavedSession?.sessionId || `session_${Date.now()}`,
+      sessionId: sessionMeta.sessionId,
       savedAt: Date.now(),
-      startedAt: initialSavedSession?.startedAt || Date.now(),
+      startedAt: sessionMeta.startedAt,
       pairId: currentPair.id,
       timeframe,
       replayIndex,
@@ -316,6 +367,8 @@ export function App() {
       lastReplayTimestamp: currentCandle?.time,
     });
   }, [
+    sessionMeta.sessionId,
+    sessionMeta.startedAt,
     currentPair.id,
     timeframe,
     replayIndex,
@@ -574,10 +627,14 @@ export function App() {
     const startIdx = Math.min(150, resampledData.length);
     setReplayIndex(startIdx);
 
+    const newSessionId = `session_${Date.now()}`;
+    const newStartedAt = Date.now();
+    setSessionMeta({ sessionId: newSessionId, startedAt: newStartedAt });
+
     PracticeSessionStorage.saveSession({
-      sessionId: `session_${Date.now()}`,
-      savedAt: Date.now(),
-      startedAt: Date.now(),
+      sessionId: newSessionId,
+      savedAt: newStartedAt,
+      startedAt: newStartedAt,
       pairId: currentPair.id,
       timeframe,
       replayIndex: startIdx,
@@ -593,10 +650,17 @@ export function App() {
   const handleImportCSV = (csvText: string) => {
     const parsed = HistoricalDataEngine.parseBrokerCSV(csvText, currentPair);
     if (parsed.length > 0) {
-      setBaseM1Data(parsed);
+      setCustomPairData((prev) => {
+        const next = { ...prev, [currentPair.id]: parsed };
+        try {
+          localStorage.setItem('quantfx_custom_csv_map_v1', JSON.stringify(next));
+        } catch {
+          // ignore quota limit for large CSV files
+        }
+        return next;
+      });
       const aggregated = HistoricalDataEngine.resample(parsed, timeframe);
-      setResampledData(aggregated);
-      setReplayIndex(Math.min(150, aggregated.length));
+      setReplayIndex(Math.min(150, Math.max(1, aggregated.length)));
       setIsPlaying(false);
       alert(`SUCCESSFULLY LOADED ${parsed.length} CANDLES INTO ENGINE`);
     } else {
@@ -669,9 +733,9 @@ export function App() {
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#FAF7FD] dark:bg-[#000000] text-[#1A1325] dark:text-[#EDEDED] pb-12 md:pb-0 transition-colors duration-150">
       <HeaderNav
         currentPair={currentPair}
-        onSelectPair={setCurrentPair}
+        onSelectPair={handleSelectPair}
         timeframe={timeframe}
-        onSelectTimeframe={setTimeframe}
+        onSelectTimeframe={handleSelectTimeframe}
         account={account}
         onResetAccount={handleStartNewSession}
         onOpenGuide={() => setIsGuideOpen(true)}
@@ -739,7 +803,7 @@ export function App() {
           onSelectTab={setActiveRightTab}
           pair={currentPair}
           timeframe={timeframe}
-          onSelectPair={setCurrentPair}
+          onSelectPair={handleSelectPair}
           currentBid={currentBid}
           currentAsk={currentAsk}
           account={account}
