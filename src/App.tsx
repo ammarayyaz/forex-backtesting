@@ -9,12 +9,13 @@ import { ForexFactoryNewsService } from './services/forexFactoryNews';
 import { HeaderNav } from './components/HeaderNav';
 import { ChartCanvas } from './components/ChartCanvas';
 import { ReplayControlDeck } from './components/ReplayControlDeck';
-import { OrderConsole } from './components/OrderConsole';
 import { AnalyticsDeck } from './components/AnalyticsDeck';
 import { QuickStartGuide } from './components/QuickStartGuide';
 import { PracticeProgressModal } from './components/PracticeProgressModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { ForexNewsDeck } from './components/ForexNewsDeck';
+import { RightDockPanel, type RightDockTab } from './components/RightDockPanel';
+import { useChartLayers } from './hooks/useChartLayers';
 import { PracticeSessionStorage, type PracticeSessionState } from './services/practiceSessionStorage';
 
 export function App() {
@@ -91,20 +92,28 @@ export function App() {
     return false;
   });
 
-  const [isOrderConsoleOpen, setIsOrderConsoleOpen] = useState<boolean>(() => {
+  const chartLayers = useChartLayers();
+
+  const [activeRightTab, setActiveRightTab] = useState<RightDockTab>(() => {
     try {
       if (typeof window !== 'undefined' && window.innerWidth < 768) {
-        return false;
+        return null;
       }
-      const saved = localStorage.getItem('quantfx_order_console_open');
-      if (saved !== null) {
-        return JSON.parse(saved);
+      const savedTab = localStorage.getItem('quantfx_right_dock_tab');
+      if (savedTab !== null) {
+        return JSON.parse(savedTab) as RightDockTab;
+      }
+      const legacySaved = localStorage.getItem('quantfx_order_console_open');
+      if (legacySaved !== null) {
+        return JSON.parse(legacySaved) ? 'order' : null;
       }
     } catch {
       // fallback
     }
-    return true;
+    return 'order';
   });
+
+  const isOrderConsoleOpen = activeRightTab === 'order';
 
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(() => {
     try {
@@ -166,11 +175,12 @@ export function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('quantfx_order_console_open', JSON.stringify(isOrderConsoleOpen));
+      localStorage.setItem('quantfx_right_dock_tab', JSON.stringify(activeRightTab));
+      localStorage.setItem('quantfx_order_console_open', JSON.stringify(activeRightTab === 'order'));
     } catch {
       // ignore
     }
-  }, [isOrderConsoleOpen]);
+  }, [activeRightTab]);
 
   // Forex Factory News State & Live Integration
   const [newsEvents, setNewsEvents] = useState<ForexFactoryNewsEvent[]>([]);
@@ -692,16 +702,17 @@ export function App() {
               newsFilter={newsFilter}
               onOpenNewsDeck={() => setIsNewsDeckOpen(true)}
               isDark={isDark}
+              chartLayers={chartLayers}
             />
 
             {!isOrderConsoleOpen && (
               <button
                 onClick={() => {
-                  setIsOrderConsoleOpen(true);
+                  setActiveRightTab('order');
                   setOrderSetup((prev) => ({ ...prev, isOpen: true }));
                 }}
                 title="Open Order Console"
-                className="absolute right-1.5 sm:right-2 top-1.5 z-10 h-6 px-2 text-[11px] font-medium rounded-[4px] bg-white/95 dark:bg-[#0A0A0C]/95 border border-[#E8DEF4]/80 dark:border-[#27272A] shadow-xs hover:bg-[#F3EEF9] dark:hover:bg-[#141418] text-[#1A1325] dark:text-[#EDEDED] flex items-center space-x-1.5 cursor-pointer transition-colors active:scale-95"
+                className="md:hidden absolute right-1.5 sm:right-2 top-1.5 z-10 h-6 px-2 text-[11px] font-medium rounded-[4px] bg-white/95 dark:bg-[#0A0A0C]/95 border border-[#E8DEF4]/80 dark:border-[#27272A] shadow-xs hover:bg-[#F3EEF9] dark:hover:bg-[#141418] text-[#1A1325] dark:text-[#EDEDED] flex items-center space-x-1.5 cursor-pointer transition-colors active:scale-95"
               >
                 <Layers className="w-3 h-3 text-[#7C3AED]" />
                 <span>Trade</span>
@@ -723,28 +734,38 @@ export function App() {
           />
         </div>
 
-        {isOrderConsoleOpen && (
-          <>
-            <div
-              className="fixed inset-0 bg-[#1A1325]/30 dark:bg-black/70 backdrop-blur-xs z-30 md:hidden animate-in fade-in duration-100"
-              onClick={() => setIsOrderConsoleOpen(false)}
-            />
-            <OrderConsole
-              pair={currentPair}
-              currentBid={currentBid}
-              currentAsk={currentAsk}
-              account={account}
-              positions={positions}
-              onOpenOrder={handleOpenOrder}
-              onClosePosition={handleClosePosition}
-              onSetBreakeven={handleSetBreakeven}
-              onCloseAll={handleCloseAll}
-              onClose={() => setIsOrderConsoleOpen(false)}
-              orderSetup={orderSetup}
-              onUpdateOrderSetup={handleUpdateOrderSetup}
-            />
-          </>
-        )}
+        <RightDockPanel
+          activeTab={activeRightTab}
+          onSelectTab={setActiveRightTab}
+          pair={currentPair}
+          timeframe={timeframe}
+          onSelectPair={setCurrentPair}
+          currentBid={currentBid}
+          currentAsk={currentAsk}
+          account={account}
+          positions={positions}
+          closedTrades={closedTrades}
+          metrics={metrics}
+          onOpenOrder={handleOpenOrder}
+          onClosePosition={handleClosePosition}
+          onSetBreakeven={handleSetBreakeven}
+          onCloseAll={handleCloseAll}
+          orderSetup={orderSetup}
+          onUpdateOrderSetup={handleUpdateOrderSetup}
+          chartLayers={chartLayers}
+          newsEvents={newsEvents}
+          newsFilter={newsFilter}
+          onChangeNewsFilter={setNewsFilter}
+          onRefreshNews={loadNewsEvents}
+          isNewsFetching={isNewsFetching}
+          onOpenFullNewsDrawer={() => setIsNewsDeckOpen(true)}
+          onOpenAnalyticsDeck={() => setIsBottomDeckOpen(true)}
+          onOpenProgressModal={() => {
+            setIsInitialWelcome(false);
+            setIsProgressModalOpen(true);
+          }}
+          onResetSession={handleStartNewSession}
+        />
       </div>
 
       {/* Forex Factory News Calendar Drawer */}
@@ -777,7 +798,9 @@ export function App() {
       {/* Mobile Bottom Navigation Bar */}
       <MobileBottomNav
         isOrderConsoleOpen={isOrderConsoleOpen}
-        onToggleOrderConsole={() => setIsOrderConsoleOpen((prev) => !prev)}
+        onToggleOrderConsole={() =>
+          setActiveRightTab((prev) => (prev === 'order' ? null : 'order'))
+        }
         isBottomDeckOpen={isBottomDeckOpen}
         onToggleBottomDeck={() => setIsBottomDeckOpen((prev) => !prev)}
         onOpenProgressModal={() => {

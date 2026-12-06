@@ -30,15 +30,12 @@ import {
   Settings,
 } from 'lucide-react';
 import { ChartContextMenu, type ChartContextMenuState } from './ChartContextMenu';
-import { ChartSettingsModal, type ChartSettingsTab } from './ChartSettingsModal';
+import { ChartSettingsModal } from './ChartSettingsModal';
 import {
-  DEFAULT_CHART_APPEARANCE,
-  loadChartAppearance,
-  saveChartAppearance,
   resolveCanvasColors,
   hexToRgba,
-  type ChartAppearanceSettings,
 } from './chartSettingsConfig';
+import { useChartLayers, type ChartLayersController } from '../hooks/useChartLayers';
 
 export interface ChartCanvasProps {
   pair: ForexPair;
@@ -53,6 +50,7 @@ export interface ChartCanvasProps {
   newsFilter?: ForexNewsFilter;
   onOpenNewsDeck?: () => void;
   isDark?: boolean;
+  chartLayers?: ChartLayersController;
 }
 
 interface ClickedBarInfo {
@@ -102,7 +100,39 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   newsFilter,
   onOpenNewsDeck: _onOpenNewsDeck,
   isDark = false,
+  chartLayers: chartLayersProp,
 }) => {
+  const internalLayers = useChartLayers();
+  const layers = chartLayersProp ?? internalLayers;
+
+  const {
+    appearance,
+    updateAppearance: handleUpdateAppearance,
+    showEMA,
+    toggleEMA,
+    showOHLCStrip,
+    toggleOHLCStrip,
+    showVertGrid,
+    toggleVertGrid: handleToggleVertGrid,
+    showHorzGrid,
+    toggleHorzGrid: handleToggleHorzGrid,
+    showCrosshairLines,
+    toggleCrosshairLines: handleToggleCrosshairLines,
+    showIndicatorPriceLines,
+    toggleIndicatorPriceLines: handleToggleIndicatorPriceLines,
+    showBidAskLines,
+    toggleBidAskLines: handleToggleBidAskLines,
+    isAnyLineActive,
+    toggleAllGrid: handleToggleAllGrid,
+    toggleGridOnly: handleToggleGridOnly,
+    removeAllOverlays: handleRemoveAllOverlays,
+    resetDefaults: handleResetAppearanceDefaults,
+    isSettingsOpen,
+    settingsTab,
+    openSettings: handleOpenSettings,
+    closeSettings,
+  } = layers;
+
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartAreaRef = useRef<HTMLDivElement>(null);
   const chartInstanceRef = useRef<IChartApi | null>(null);
@@ -114,44 +144,16 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
   const [hoverData, setHoverData] = useState<Candle | null>(null);
   const [clickedBar, setClickedBar] = useState<ClickedBarInfo | null>(null);
-  const [showEMA, setShowEMA] = useState<boolean>(true);
-  const [showOHLCStrip, setShowOHLCStrip] = useState<boolean>(true);
   const [activeTool, setActiveTool] = useState<string>('cursor');
 
-  // Custom Canvas & Candle Appearance (persisted in localStorage)
-  const [appearance, setAppearance] = useState<ChartAppearanceSettings>(() => loadChartAppearance());
-  const appearanceRef = useRef<ChartAppearanceSettings>(appearance);
+  const appearanceRef = useRef(appearance);
   appearanceRef.current = appearance;
 
   const visibleCandlesRef = useRef<Candle[]>(visibleCandles);
   visibleCandlesRef.current = visibleCandles;
 
-  // Right-click Context Menu & Settings Modal state
+  // Right-click Context Menu state
   const [contextMenu, setContextMenu] = useState<ChartContextMenuState | null>(null);
-  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
-  const [settingsTab, setSettingsTab] = useState<ChartSettingsTab>('candles');
-
-  // Chart Grid & Guide Lines visibility (persisted in localStorage)
-  const [showVertGrid, setShowVertGrid] = useState<boolean>(() => {
-    const saved = localStorage.getItem('quantfx_show_vert_grid');
-    return saved !== null ? saved === 'true' : true;
-  });
-  const [showHorzGrid, setShowHorzGrid] = useState<boolean>(() => {
-    const saved = localStorage.getItem('quantfx_show_horz_grid');
-    return saved !== null ? saved === 'true' : true;
-  });
-  const [showCrosshairLines, setShowCrosshairLines] = useState<boolean>(() => {
-    const saved = localStorage.getItem('quantfx_show_crosshair_lines');
-    return saved !== null ? saved === 'true' : true;
-  });
-  const [showIndicatorPriceLines, setShowIndicatorPriceLines] = useState<boolean>(() => {
-    const saved = localStorage.getItem('quantfx_show_indicator_lines');
-    return saved !== null ? saved === 'true' : true;
-  });
-  const [showBidAskLines, setShowBidAskLines] = useState<boolean>(() => {
-    const saved = localStorage.getItem('quantfx_show_bidask_lines');
-    return saved !== null ? saved === 'true' : true;
-  });
 
   const [isGridMenuOpen, setIsGridMenuOpen] = useState<boolean>(false);
   const gridMenuRef = useRef<HTMLDivElement>(null);
@@ -166,106 +168,6 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   showIndicatorPriceLinesRef.current = showIndicatorPriceLines;
   const showBidAskLinesRef = useRef(showBidAskLines);
   showBidAskLinesRef.current = showBidAskLines;
-
-  const handleToggleVertGrid = () => {
-    setShowVertGrid((prev) => {
-      const next = !prev;
-      localStorage.setItem('quantfx_show_vert_grid', String(next));
-      return next;
-    });
-  };
-
-  const handleToggleHorzGrid = () => {
-    setShowHorzGrid((prev) => {
-      const next = !prev;
-      localStorage.setItem('quantfx_show_horz_grid', String(next));
-      return next;
-    });
-  };
-
-  const handleToggleCrosshairLines = () => {
-    setShowCrosshairLines((prev) => {
-      const next = !prev;
-      localStorage.setItem('quantfx_show_crosshair_lines', String(next));
-      return next;
-    });
-  };
-
-  const handleToggleIndicatorPriceLines = () => {
-    setShowIndicatorPriceLines((prev) => {
-      const next = !prev;
-      localStorage.setItem('quantfx_show_indicator_lines', String(next));
-      return next;
-    });
-  };
-
-  const handleToggleBidAskLines = () => {
-    setShowBidAskLines((prev) => {
-      const next = !prev;
-      localStorage.setItem('quantfx_show_bidask_lines', String(next));
-      return next;
-    });
-  };
-
-  const isAnyLineActive = showVertGrid || showHorzGrid || showCrosshairLines || showIndicatorPriceLines || showBidAskLines;
-
-  const handleToggleAllGrid = (enable?: boolean) => {
-    const target = typeof enable === 'boolean' ? enable : !isAnyLineActive;
-    setShowVertGrid(target);
-    setShowHorzGrid(target);
-    setShowCrosshairLines(target);
-    setShowIndicatorPriceLines(target);
-    setShowBidAskLines(target);
-    localStorage.setItem('quantfx_show_vert_grid', String(target));
-    localStorage.setItem('quantfx_show_horz_grid', String(target));
-    localStorage.setItem('quantfx_show_crosshair_lines', String(target));
-    localStorage.setItem('quantfx_show_indicator_lines', String(target));
-    localStorage.setItem('quantfx_show_bidask_lines', String(target));
-  };
-
-  const handleToggleGridOnly = useCallback(() => {
-    const target = !(showVertGridRef.current || showHorzGridRef.current);
-    setShowVertGrid(target);
-    setShowHorzGrid(target);
-    localStorage.setItem('quantfx_show_vert_grid', String(target));
-    localStorage.setItem('quantfx_show_horz_grid', String(target));
-  }, []);
-
-  const handleUpdateAppearance = useCallback((patch: Partial<ChartAppearanceSettings>) => {
-    setAppearance((prev) => {
-      const next = { ...prev, ...patch };
-      saveChartAppearance(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetAppearanceDefaults = useCallback(() => {
-    setAppearance(DEFAULT_CHART_APPEARANCE);
-    saveChartAppearance(DEFAULT_CHART_APPEARANCE);
-    setShowEMA(true);
-    setShowOHLCStrip(true);
-    setShowVertGrid(true);
-    setShowHorzGrid(true);
-    setShowCrosshairLines(true);
-    setShowIndicatorPriceLines(true);
-    setShowBidAskLines(true);
-    localStorage.setItem('quantfx_show_vert_grid', 'true');
-    localStorage.setItem('quantfx_show_horz_grid', 'true');
-    localStorage.setItem('quantfx_show_crosshair_lines', 'true');
-    localStorage.setItem('quantfx_show_indicator_lines', 'true');
-    localStorage.setItem('quantfx_show_bidask_lines', 'true');
-  }, []);
-
-  const handleRemoveAllOverlays = useCallback(() => {
-    setShowEMA(false);
-    handleUpdateAppearance({ showVolume: false, showWatermark: false });
-    handleToggleAllGrid(false);
-  }, [handleUpdateAppearance]);
-
-  const handleOpenSettings = useCallback((tab: ChartSettingsTab = 'candles') => {
-    setSettingsTab(tab);
-    setIsSettingsOpen(true);
-  }, []);
 
   const handleChartContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -1188,7 +1090,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         <div className="w-4 h-[1px] bg-[#E8DEF4] dark:bg-[#1F1F24] my-0.5" />
 
         <button
-          onClick={() => setShowEMA(!showEMA)}
+          onClick={toggleEMA}
           title="Toggle EMAs"
           className={`w-6.5 h-6.5 rounded-[3px] flex items-center justify-center transition-colors cursor-pointer ${
             showEMA
@@ -1524,7 +1426,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
               {/* Hide Button */}
               <button
-                onClick={() => setShowOHLCStrip(false)}
+                onClick={toggleOHLCStrip}
                 title="Hide Info Bar"
                 className="text-[#897E9C] dark:text-[#71717A] hover:text-[#1A1325] dark:hover:text-[#EDEDED] w-4 h-4 p-0 flex items-center justify-center rounded hover:bg-[#F3EEF9] dark:hover:bg-[#141418] transition-colors cursor-pointer ml-1 shrink-0"
               >
@@ -1558,7 +1460,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           /* Reopen Info Bar Button */
           <div className="absolute top-1.5 left-1.5 sm:left-2 z-10 flex items-center space-x-1.5">
             <button
-              onClick={() => setShowOHLCStrip(true)}
+              onClick={toggleOHLCStrip}
               title="Show OHLC Bar"
               className="h-6 bg-white/95 dark:bg-[#0A0A0C]/90 border border-[#E8DEF4]/80 dark:border-[#1F1F24] shadow-xs hover:bg-[#F3EEF9] dark:hover:bg-[#141418] text-[#1A1325] dark:text-[#EDEDED] text-[11px] font-medium px-2 rounded-[4px] flex items-center space-x-1.5 cursor-pointer transition-colors active:scale-95"
             >
@@ -2020,8 +1922,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           onToggleGrid={handleToggleGridOnly}
           onToggleCrosshairLines={handleToggleCrosshairLines}
           onToggleBidAskLines={handleToggleBidAskLines}
-          onToggleEMA={() => setShowEMA((prev) => !prev)}
-          onToggleOHLCStrip={() => setShowOHLCStrip((prev) => !prev)}
+          onToggleEMA={toggleEMA}
+          onToggleOHLCStrip={toggleOHLCStrip}
           onRemoveAllOverlays={handleRemoveAllOverlays}
         />
       </div>
@@ -2032,7 +1934,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           key={settingsTab}
           isOpen={isSettingsOpen}
           initialTab={settingsTab}
-          onClose={() => setIsSettingsOpen(false)}
+          onClose={closeSettings}
           pair={pair}
           timeframe={timeframe}
           isDark={isDark}
@@ -2051,8 +1953,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           onToggleCrosshairLines={handleToggleCrosshairLines}
           onToggleIndicatorPriceLines={handleToggleIndicatorPriceLines}
           onToggleBidAskLines={handleToggleBidAskLines}
-          onToggleEMA={() => setShowEMA((prev) => !prev)}
-          onToggleOHLCStrip={() => setShowOHLCStrip((prev) => !prev)}
+          onToggleEMA={toggleEMA}
+          onToggleOHLCStrip={toggleOHLCStrip}
           onRemoveAllOverlays={handleRemoveAllOverlays}
         />
       )}
